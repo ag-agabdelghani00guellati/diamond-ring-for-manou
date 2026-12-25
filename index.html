@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Diamond ring</title>
+<style>
+  html,body{margin:0;height:100%;background:#000;overflow:hidden}
+  canvas{display:block;width:100%;height:100%;cursor:pointer}
+  p{position:fixed;left:0;right:0;bottom:calc(4vh + env(safe-area-inset-bottom,0px));margin:0;padding:0 16px;
+    text-align:center;pointer-events:none;color:#eef4ff;font:italic clamp(18px,5vw,34px)/1.4 Georgia,serif;
+    text-shadow:0 0 14px rgba(190,215,255,.8)}
+</style>
+</head>
+<body>
+<canvas id="c" aria-label="Rotating diamond ring made of letters. Tap to draw it again."></canvas>
+<p id="msg" aria-label="I love you Amene, you are my soul"></p>
+<script>
+const cv = document.getElementById('c'), g = cv.getContext('2d');
+const glow = document.createElement('canvas'), gg = glow.getContext('2d');
+const TAU = Math.PI * 2, TEXT = 'loveyouforever$@0o8&%';
+const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+/* ---------- 3D model: points + normals + drawing order ---------- */
+const pts = [];
+function add(x, y, z, nx, ny, nz, order, gem) {
+  const l = Math.hypot(nx, ny, nz) || 1;
+  pts.push({x, y, z, nx: nx/l, ny: ny/l, nz: nz/l, order, gem});
+}
+// Band (torus), drawn from the bottom up on both sides
+for (let i = 0; i < 520; i++) {
+  const a = i / 520 * TAU, ca = Math.cos(a), sa = Math.sin(a);
+  const up = Math.acos(-sa) / Math.PI;
+  for (let j = 0; j < 46; j++) {
+    const b = j / 46 * TAU, cb = Math.cos(b), sb = Math.sin(b);
+    add((1 + .16*cb)*ca, (1 + .16*cb)*sa, .17*sb, cb*ca, cb*sa, sb, up, 0);
+  }
+}
+// Flat triangle facet: each one has a single normal, so it flashes like a cut stone
+function facet(a, b, c) {
+  const u = b.map((v,i) => v - a[i]), v = c.map((q,i) => q - a[i]);
+  let n = [u[1]*v[2]-u[2]*v[1], u[2]*v[0]-u[0]*v[2], u[0]*v[1]-u[1]*v[0]];
+  const m = a.map((q,i) => (q + b[i] + c[i]) / 3);
+  if (n[0]*m[0] + n[1]*(m[1]-1.58) + n[2]*m[2] < 0) n = n.map(q => -q);
+  for (let i = 0; i <= 18; i++) for (let j = 0; j <= 18 - i; j++) {
+    const p = a.map((q,k) => q + u[k]*i/18 + v[k]*j/18);
+    add(...p, ...n, 1.25 + (p[1]-1.16)*.7, 1);
+  }
+}
+const ring = (r, y, a) => [r*Math.cos(a), y, r*Math.sin(a)];
+for (let i = 0; i < 12; i++) {
+  const a = i/12*TAU, b = (i+1)/12*TAU, m = (a+b)/2;
+  const g0 = ring(.46,1.62,a), g1 = ring(.46,1.62,b), t = ring(.3,1.86,m);
+  facet(g0, g1, t);                              // crown
+  facet(t, ring(.3,1.86,m+TAU/12), g1);
+  facet([0,1.86,0], t, ring(.3,1.86,m+TAU/12));  // table
+  facet(g0, g1, [0,1.15,0]);                     // pavilion
+}
+// Four prongs
+for (let k = 0; k < 4; k++) {
+  const a = (k+.5)/4*TAU, c = Math.cos(a), s = Math.sin(a);
+  for (let i = 0; i <= 40; i++) for (let j = 0; j < 10; j++) {
+    const t = i/40, b = j/10*TAU, r = .07 + .41*t;
+    const nx = Math.cos(b)*c, nz = Math.cos(b)*s, ny = Math.sin(b);
+    add(r*c + nx*.028, 1.12 + .58*t + ny*.028, r*s + nz*.028, nx, ny, nz, 1.05 + t*.3, 0);
+  }
+}
+
+/* ---------- layout ---------- */
+let W, H, S, cw, ch, cols, rows, zb, lum, stars;
+function resize() {
+  const d = Math.min(devicePixelRatio || 1, 2);
+  W = innerWidth; H = innerHeight;
+  cv.width = W*d; cv.height = H*d; g.setTransform(d,0,0,d,0,0);
+  glow.width = Math.ceil(W/6); glow.height = Math.ceil(H/6);
+  S = Math.min(W/4, H/4.3);
+  cw = Math.max(3.5, S/24); ch = cw*1.4;
+  cols = Math.ceil(W/cw); rows = Math.ceil(H/ch);
+  zb = new Float32Array(cols*rows); lum = new Float32Array(cols*rows);
+  stars = Array.from({length: Math.round(W*H/2600)}, () =>
+    ({x: Math.random()*W, y: Math.random()*H, p: Math.random()*TAU, c: '.·+:'[Math.random()*4|0]}));
+}
+addEventListener('resize', resize); resize();
+let start = performance.now();
+cv.addEventListener('pointerdown', () => start = performance.now());
+
+function flare(x, y, size, alpha) {
+  [[0,1,1.6],[1,0,.8],[.5,.85,.6],[-.5,.85,.6]].forEach(([dx,dy,len]) => {
+    const lx = dx*size*len, ly = dy*size*len;
+    const gr = g.createLinearGradient(x-lx, y-ly, x+lx, y+ly);
+    gr.addColorStop(0,'transparent'); gr.addColorStop(.5,`rgba(235,245,255,${alpha})`); gr.addColorStop(1,'transparent');
+    g.strokeStyle = gr; g.lineWidth = 1;
+    g.beginPath(); g.moveTo(x-lx, y-ly); g.lineTo(x+lx, y+ly); g.stroke();
+  });
+}
+
+const msg = document.getElementById('msg'), LOVE = 'I love you Amene, you are my soul \u2665';
+
+/* ---------- animation ---------- */
+function frame(now) {
+  const t = calm ? 8 : (now - start)/1000;
+  const spin = calm ? .5 : Math.max(t - 5.5, 0)*.6;
+  // the message types itself once the ring is drawn
+  msg.textContent = calm ? LOVE : LOVE.slice(0, Math.max(0, (t - 5.5)*12 | 0));
+  const head = (t - .3)/5*2.3;           // how far the drawing has reached
+  const C = Math.cos(spin), Sn = Math.sin(spin), cx = W/2, cy = H/2;
+  g.fillStyle = '#000'; g.fillRect(0,0,W,H);
+  g.font = `bold ${ch}px ui-monospace, Menlo, Consolas, monospace`;
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+
+  for (const s of stars) {
+    g.fillStyle = `rgba(200,210,225,${.15 + .35*Math.abs(Math.sin(t*.8 + s.p))})`;
+    g.fillText(s.c, s.x, s.y);
+  }
+
+  const project = (x, y, z) => {
+    const X = x*C + z*Sn, Z = z*C - x*Sn, f = 8/(8 - Z);
+    return [cx + X*S*f, cy - (y - .35)*S*f, Z];
+  };
+
+  // two tilted orbits of sparks
+  const fade = Math.min(Math.max((t-4)/2, 0), 1);
+  for (const tilt of [.6, -.6]) for (let i = 0; i < 150; i++) {
+    const a = i/150*TAU + t*.15, x = 1.9*Math.cos(a), z = 1.9*Math.sin(a)*.55;
+    const [px, py] = project(x*Math.cos(tilt), x*Math.sin(tilt) + .35 + z*.25, z);
+    g.fillStyle = `rgba(190,200,215,${fade*(i%11 ? .25 : .8)})`;
+    g.fillText(i%11 ? '·' : '✦', px, py);
+  }
+
+  // depth buffer: keep the nearest point in every character cell
+  zb.fill(-99); lum.fill(0);
+  const lx = Math.cos(t*.9)*.8, lz = .6;
+  const sparks = [];
+  for (const p of pts) {
+    if (p.order > head) continue;
+    const [px, py, z] = project(p.x, p.y, p.z);
+    const col = px/cw|0, row = py/ch|0, i = row*cols + col;
+    if (col < 0 || col >= cols || row < 0 || row >= rows || z <= zb[i]) continue;
+    const nx = p.nx*C + p.nz*Sn, nz = p.nz*C - p.nx*Sn;
+    const key = Math.max(p.ny*.62 + nz*.78, 0);
+    const rim = Math.max((nx*lx + p.ny*.3 + nz*lz)/Math.hypot(lx,.3,lz), 0);
+    let l = .12 + .38*key + .65*rim**6;
+    if (p.gem) l = .2 + .3*key + .8*Math.abs(Math.sin(nx*5 + p.ny*3 + nz*4 + t*1.5))**5;
+    if (head - p.order < .05) { l = 1; if (Math.random() < .03) sparks.push([px,py]); }
+    zb[i] = z; lum[i] = Math.min(l, 1);
+  }
+
+  // characters, with line strokes along the silhouette
+  const bright = [];
+  for (let r = 1; r < rows-1; r++) for (let c = 1; c < cols-1; c++) {
+    const i = r*cols + c, l = lum[i];
+    if (!l) continue;
+    let k = TEXT[(c + r*7) % TEXT.length];
+    const left = !lum[i-1], right = !lum[i+1], top = !lum[i-cols], bot = !lum[i+cols];
+    if (left || right) k = (left && top) || (right && bot) ? '/' : (left && bot) || (right && top) ? '\\' : '|';
+    else if (top || bot) k = '_';
+    g.fillStyle = `hsl(215 14% ${18 + l*80 | 0}%)`;
+    g.fillText(k, (c+.5)*cw, (r+.5)*ch);
+    if (l > .85) bright.push([(c+.5)*cw, (r+.5)*ch]);
+  }
+
+  // soft bloom
+  gg.clearRect(0,0,glow.width,glow.height);
+  gg.drawImage(cv, 0, 0, glow.width, glow.height);
+  g.globalCompositeOperation = 'lighter'; g.globalAlpha = .45;
+  g.drawImage(glow, 0, 0, W, H);
+  g.globalAlpha = 1;
+
+  // star glints and drawing sparks
+  for (let i = 0; i < 5 && bright.length; i++) {
+    const phase = t*1.3 + i*.37, n = Math.floor(phase);
+    const [x,y] = bright[(n*197 + i*(bright.length/5|0)) % bright.length];
+    flare(x, y, S*.22, Math.sin((phase - n)*Math.PI)*.8);
+  }
+  for (const [x,y] of sparks.slice(0,40)) {
+    g.fillStyle = '#fff';
+    g.fillText('+', x + (Math.random()-.5)*S*.3, y + (Math.random()-.5)*S*.3);
+  }
+  g.globalCompositeOperation = 'source-over';
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
